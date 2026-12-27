@@ -19,6 +19,7 @@ public final class SSTableTest {
     private static final int ENTRIES = 5_000;
 
     public static void run() throws IOException {
+	findsKeysAtBlockEdges();
         Path path = Files.createTempFile("flashkv-sstable", ".db");
 
         List<Entry> entries = new ArrayList<>();
@@ -79,6 +80,27 @@ public final class SSTableTest {
     private static byte[] value(int n) {
         return ("value-" + n).getBytes(StandardCharsets.UTF_8);
     }
+    private static void findsKeysAtBlockEdges() throws IOException {
+    Path path = Files.createTempFile("flashkv-index", ".db");
+    int count = 200_000;
+    List<Entry> entries = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+        entries.add(new Entry(key(i), value(i)));
+    }
+    SSTableWriter.write(path, entries.iterator(), count);
+
+    try (SSTableReader reader = SSTableReader.open(path, 1)) {
+        int lastBlock = (count - 1) / SSTableWriter.SPARSE_EVERY;
+        for (int block : new int[]{0, 1, lastBlock / 2, lastBlock}) {
+            int first = block * SSTableWriter.SPARSE_EVERY;
+            int last = Math.min(first + SSTableWriter.SPARSE_EVERY, count) - 1;
+            assertArrayEquals(value(first), reader.get(key(first)).value(), "first key of block " + block);
+            assertArrayEquals(value(last), reader.get(key(last)).value(), "last key of block " + block);
+        }
+    } finally {
+        Files.delete(path);
+    }
+}
 
     private SSTableTest() {
     }

@@ -69,14 +69,18 @@ public final class SSTableReader implements Closeable {
             }
 
             file.seek(indexOffset);
-            int indexSize = file.readInt();
+            byte[] indexBytes = new byte[(int) (bloomOffset - indexOffset)];
+            file.readFully(indexBytes);
+            DataInputStream index = new DataInputStream(new ByteArrayInputStream(indexBytes));
+
+            int indexSize = index.readInt();
             String[] indexKeys = new String[indexSize];
             long[] indexOffsets = new long[indexSize];
             for (int i = 0; i < indexSize; i++) {
-                byte[] keyBytes = new byte[file.readInt()];
-                file.readFully(keyBytes);
+                byte[] keyBytes = new byte[index.readInt()];
+                index.readFully(keyBytes);
                 indexKeys[i] = new String(keyBytes, StandardCharsets.UTF_8);
-                indexOffsets[i] = file.readLong();
+                indexOffsets[i] = index.readLong();
             }
 
             file.seek(bloomOffset);
