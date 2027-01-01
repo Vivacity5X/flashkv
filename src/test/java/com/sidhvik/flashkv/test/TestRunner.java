@@ -29,6 +29,7 @@ public final class TestRunner {
         tests.put("EngineTest", EngineTest::run);
         tests.put("OldStoreTest", OldStoreTest::run);
         tests.put("BenchmarkTest", BenchmarkTest::run);
+        tests.put("ConcurrencyTest", ConcurrencyTest::run);
         tests.put("FlashKVTest", FlashKVTest::run);
 
         return run(names, out, tests);
