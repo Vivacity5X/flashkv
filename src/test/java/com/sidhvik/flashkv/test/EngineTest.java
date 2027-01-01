@@ -34,6 +34,7 @@ public final class EngineTest {
         syncOnWriteSurvivesRotationAndReopen();
         flushRecoversAfterFailedFirstWrite();
         writesSurviveTornWalRecovery();
+        deletedKeyStaysDeletedAfterCrash();
         recoveryKeepsOnlyCompleteWalRecords();
         flushedDataSurvivesReopen();
         deleteShadowsOlderSSTable();
@@ -350,6 +351,42 @@ public final class EngineTest {
                 assertArrayEquals("crash-value".getBytes(StandardCharsets.UTF_8),
                         reopened.get("crash-key"), "WAL replay restores put");
                 assertNull(reopened.get("crash-deleted"), "WAL replay restores tombstone");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void deletedKeyStaysDeletedAfterCrash() throws IOException {
+        Path dir = tempDir();
+        try {
+            LSMEngine.Config config = new LSMEngine.Config();
+            config.memtableFlushBytes = 64L << 20;
+
+            byte[] liveValue = "live-value".getBytes(StandardCharsets.UTF_8);
+
+            try (LSMEngine engine = LSMEngine.open(dir, config)) {
+                engine.put("crash-key", "crash-value".getBytes(StandardCharsets.UTF_8));
+                engine.put("live-key", liveValue);
+                engine.flush();
+                engine.delete("crash-key");
+                engine.closeAbruptly();
+            }
+
+            try (LSMEngine reopened = LSMEngine.open(dir, config)) {
+                List<Entry> results = reopened.scan("a", "z");
+
+                assertEquals(1, results.size(),
+                        "scan must return exactly one live key");
+                assertEquals("live-key", results.get(0).key(),
+                        "scan must exclude the deleted key");
+                assertArrayEquals(liveValue, results.get(0).value(),
+                        "scan must preserve the live value");
+
+                assertNull(reopened.get("crash-key"),
+                        "deleted key stays deleted after crash");
+                assertArrayEquals(liveValue, reopened.get("live-key"),
+                        "live key survives the crash");
             }
         } finally {
             deleteRecursively(dir);
