@@ -73,9 +73,16 @@ public final class LSMEngine implements KVStore {
         /** Number of SSTables that triggers a full merge (minimum 1, which compacts on every flush). */
         public int compactionThreshold = 4;
 
-        /** Maximum number of entries in the read cache (minimum 1). */
-        public int cacheCapacity = 10_000;
+        /**
+         * Maximum size of the read cache in bytes (minimum 1).
+         * Counts each entry's UTF-8 key bytes, value bytes, and a fixed per-entry
+         * overhead of 150 bytes for the cache node, map entry, and object headers.
+         */
+        public long cacheMaxBytes = 4L << 20; // 4 MiB
     }
+
+    /** Approximate per-entry overhead for the cache node, map entry, and object headers. */
+    private static final int CACHE_ENTRY_OVERHEAD_BYTES = 150;
 
     private static final String SSTABLE_PREFIX = "sstable-";
     private static final String SSTABLE_SUFFIX = ".db";
@@ -97,7 +104,7 @@ public final class LSMEngine implements KVStore {
     private LSMEngine(Path dir, Config config) {
         this.dir = dir;
         this.config = config;
-        this.cache = new LRUCache<>(config.cacheCapacity);
+        this.cache = new LRUCache<>(config.cacheMaxBytes, LSMEngine::entryBytes);
     }
 
     public static LSMEngine open(Path dir) throws IOException {
@@ -117,7 +124,7 @@ public final class LSMEngine implements KVStore {
         config = config.copy();
         requirePositive("memtableFlushBytes", config.memtableFlushBytes);
         requirePositive("compactionThreshold", config.compactionThreshold);
-        requirePositive("cacheCapacity", config.cacheCapacity);
+        requirePositive("cacheMaxBytes", config.cacheMaxBytes);
 
         if (config.walFlushBytes < 0) {
             throw new IllegalArgumentException("walFlushBytes must be at least 0: " + config.walFlushBytes);
@@ -248,7 +255,7 @@ public final class LSMEngine implements KVStore {
         return "memtable: " + memtable.count() + " entries / " + memtable.sizeBytes() + " bytes"
                 + " | sstables: " + sstables.size() + " (" + sstableEntries + " entries) / " + sstableBytes + " bytes"
                 + " | wal: " + wal.sizeBytes() + " bytes"
-                + " | cache: " + cache.size() + " entries";
+                + " | cache: " + cache.size() + " entries / " + cache.weight() + " bytes";
     }
 
     @Override
@@ -530,6 +537,29 @@ public final class LSMEngine implements KVStore {
 
     private Path sstablePath(long sequence) {
         return dir.resolve(String.format(Locale.ROOT, "%s%016d%s", SSTABLE_PREFIX, sequence, SSTABLE_SUFFIX));
+    }
+
+    private static long entryBytes(String key, byte[] value) {
+        return utf8Length(key) + (value == null ? 0L : value.length) + CACHE_ENTRY_OVERHEAD_BYTES;
+    }
+
+    private static long utf8Length(String s) {
+        long bytes = 0;
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                bytes += 1;
+            } else if (c < 0x800) {
+                bytes += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        }
+        return bytes;
     }
 
     private static byte[] copyValue(byte[] value) {

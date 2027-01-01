@@ -77,6 +77,9 @@ public final class EngineTest {
         damagedTableWithItsFinalNameStillFails();
         failedNewTableOpenDeletesFile();
         flushWorksWhileTheThreadIsInterrupted();
+        cacheRespectsByteLimitAndEvictsMultipleSmallEntries();
+        cacheCountsReplacedLargerValueAndMultibyteKeys();
+        defaultCacheLimitBoundsLargeValues();
     }
 
     private static void failedCloseReleasesLockAndRecoversData() throws IOException {
@@ -553,6 +556,89 @@ public final class EngineTest {
         } finally {
             deleteRecursively(dir);
         }
+    }
+
+    private static void cacheRespectsByteLimitAndEvictsMultipleSmallEntries() throws IOException {
+        Path dir = tempDir();
+        try {
+            LSMEngine.Config config = new LSMEngine.Config();
+            config.cacheMaxBytes = 800;
+
+            try (LSMEngine engine = LSMEngine.open(dir, config)) {
+                byte[] small = new byte[40];
+                for (int i = 0; i < 4; i++) {
+                    engine.put("k" + i, small); // 4 * (2 + 40 + 150) = 768 bytes
+                }
+                assertEquals(4L, extractCacheEntries(engine.stats()), "all four small entries fit");
+                assertEquals(768L, extractCacheBytes(engine.stats()), "cache bytes match small entries");
+
+                byte[] big = new byte[640]; // 3 + 640 + 150 = 793 bytes -> evicts all four small entries
+                engine.put("big", big);
+                assertEquals(1L, extractCacheEntries(engine.stats()), "big entry evicts small entries");
+                assertEquals(793L, extractCacheBytes(engine.stats()), "cache bytes match big entry");
+
+                byte[] oversized = new byte[648]; // 3 + 648 + 150 = 801 bytes -> exceeds limit
+                engine.put("big", oversized); // exceeds limit -> removes stale cached "big"
+                assertEquals(0L, extractCacheEntries(engine.stats()), "oversized overwrite not cached");
+                assertEquals(0L, extractCacheBytes(engine.stats()), "cache bytes drop to zero");
+                assertArrayEquals(oversized, engine.get("big"), "oversized value still readable from memtable");
+                assertEquals(0L, extractCacheEntries(engine.stats()), "oversized read is not cached");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void cacheCountsReplacedLargerValueAndMultibyteKeys() throws IOException {
+        Path dir = tempDir();
+        try {
+            LSMEngine.Config config = new LSMEngine.Config();
+            config.cacheMaxBytes = 400;
+            String emojiKey = "\uD83D\uDE00"; // 4 UTF-8 bytes, 2 UTF-16 chars
+
+            try (LSMEngine engine = LSMEngine.open(dir, config)) {
+                engine.put(emojiKey, new byte[10]); // 4 + 10 + 150 = 164 bytes
+                engine.put("b", new byte[30]);      // 1 + 30 + 150 = 181 bytes (total 345)
+                assertEquals(345L, extractCacheBytes(engine.stats()), "UTF-8 key bytes and overhead included");
+
+                byte[] larger = new byte[80];
+                engine.put(emojiKey, larger); // 4 + 80 + 150 = 234 bytes -> evicts "b"
+                assertEquals(1L, extractCacheEntries(engine.stats()), "b evicted when emojiKey grows");
+                assertEquals(234L, extractCacheBytes(engine.stats()), "cache bytes track grown entry");
+                assertArrayEquals(larger, engine.get(emojiKey), "grown value read back");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void defaultCacheLimitBoundsLargeValues() throws IOException {
+        Path dir = tempDir();
+        try {
+            long defaultLimit = new LSMEngine.Config().cacheMaxBytes;
+            byte[] hundredKb = new byte[100 * 1024];
+            try (LSMEngine engine = LSMEngine.open(dir)) {
+                for (int i = 0; i < 60; i++) {
+                    engine.put(key(i), hundredKb);
+                }
+                long cachedBytes = extractCacheBytes(engine.stats());
+                assertTrue(cachedBytes <= defaultLimit,
+                        "default cache must stay within " + defaultLimit + " bytes, got " + cachedBytes);
+                assertTrue(cachedBytes > 0, "default cache still holds recent large values");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static long extractCacheEntries(String stats) {
+        String cacheSection = stats.split("\\|")[3].trim(); // "cache: N entries / M bytes"
+        return Long.parseLong(cacheSection.split(" ")[1]);
+    }
+
+    private static long extractCacheBytes(String stats) {
+        String cacheSection = stats.split("\\|")[3].trim(); // "cache: N entries / M bytes"
+        return Long.parseLong(cacheSection.split("/")[1].trim().split(" ")[0]);
     }
 
     private static long extractSSTableBytes(String stats) {
@@ -1113,8 +1199,8 @@ public final class EngineTest {
             assertInvalidConfig(config, "compactionThreshold must be at least 1: " + value);
 
             config = new LSMEngine.Config();
-            config.cacheCapacity = value;
-            assertInvalidConfig(config, "cacheCapacity must be at least 1: " + value);
+            config.cacheMaxBytes = value;
+            assertInvalidConfig(config, "cacheMaxBytes must be at least 1: " + value);
         }
         LSMEngine.Config config = new LSMEngine.Config();
         config.walFlushBytes = -1;
@@ -1141,7 +1227,7 @@ public final class EngineTest {
         LSMEngine.Config config = new LSMEngine.Config();
         config.memtableFlushBytes = 1;
         config.compactionThreshold = 1;
-        config.cacheCapacity = 1;
+        config.cacheMaxBytes = 1;
         config.walFlushBytes = 0;
 
         Path dir = tempDir();
