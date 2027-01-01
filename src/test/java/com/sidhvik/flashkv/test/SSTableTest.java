@@ -2,15 +2,18 @@ package com.sidhvik.flashkv.test;
 
 import com.sidhvik.flashkv.core.Entry;
 import com.sidhvik.flashkv.core.SearchResult;
+import com.sidhvik.flashkv.engine.LSMEngine;
 import com.sidhvik.flashkv.sstable.SSTableReader;
 import com.sidhvik.flashkv.sstable.SSTableWriter;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static com.sidhvik.flashkv.test.Asserts.*;
 
@@ -70,6 +73,108 @@ public final class SSTableTest {
             assertEquals(100, rangeCount, "range [1000..1099] size");
         }
         Files.delete(path);
+
+        damagedTableIsClosedByIterators();
+        damagedTableIsClosedByScanAndCompact();
+    }
+
+    /** An EOFException, a RuntimeException and an OutOfMemoryError. */
+    private static final int[] BAD_KEY_LENGTHS = {1_000_000, -1, Integer.MAX_VALUE};
+
+    /** Windows refuses to delete an open file, so the final delete detects a leak there. */
+    private static void damagedTableIsClosedByIterators() throws IOException {
+        List<Entry> entries = List.of(
+                new Entry("a", value(1)), new Entry("b", value(2)), new Entry("c", value(3)));
+        // Every entry is [4][1-byte key][4][7-byte value] = 16 bytes.
+        for (long offset : new long[] {0, 16, 32}) {
+            for (int badLength : BAD_KEY_LENGTHS) {
+                Path path = Files.createTempFile("flashkv-damaged", ".db");
+                SSTableWriter.write(path, entries.iterator(), entries.size());
+                damage(path, offset, badLength);
+
+                try (SSTableReader reader = SSTableReader.open(path, 1)) {
+                    // No try-with-resources: the iterator has to close itself.
+                    assertFails(() -> drain(reader.iterator()), "iterator");
+                    assertFails(() -> drain(reader.rangeIterator("a", "c")), "range iterator");
+                    // Fails in the constructor while skipping up to "c".
+                    assertFails(() -> drain(reader.rangeIterator("c", "c")), "range seek");
+                }
+                Files.delete(path);
+            }
+        }
+    }
+
+    private static void damagedTableIsClosedByScanAndCompact() throws IOException {
+        // The tombstone "a" takes 9 bytes, "b" and "c" take 10 each.
+        for (long offset : new long[] {0, 9, 19}) {
+            for (int badLength : BAD_KEY_LENGTHS) {
+                for (int tables = 1; tables <= 2; tables++) {
+                    for (int damaged = 0; damaged < tables; damaged++) {
+                        checkEngine(tables, damaged, offset, badLength, false);
+                        checkEngine(tables, damaged, offset, badLength, true);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void checkEngine(int tables, int damaged, long offset, int badLength,
+                                    boolean compact) throws IOException {
+        Path dir = Files.createTempDirectory("flashkv-damaged");
+        try (LSMEngine engine = LSMEngine.open(dir)) {
+            for (int i = 0; i < tables; i++) {
+                engine.delete("a");
+                engine.put("b", new byte[1]);
+                engine.put("c", new byte[1]);
+                engine.flush();
+            }
+        }
+        List<Path> files;
+        try (Stream<Path> stream = Files.list(dir)) {
+            files = stream.filter(f -> f.toString().endsWith(".db")).sorted().toList();
+        }
+        assertEquals(tables, files.size(), "table count");
+        damage(files.get(damaged), offset, badLength);
+
+        try (LSMEngine engine = LSMEngine.open(dir)) {
+            if (compact) {
+                assertFails(engine::compact, "compact");
+            } else {
+                assertFails(() -> engine.scan("a", "c"), "scan");
+            }
+        }
+        try (Stream<Path> stream = Files.list(dir)) {
+            for (Path file : stream.toList()) {
+                Files.delete(file);
+            }
+        }
+        Files.delete(dir);
+    }
+
+    private static void damage(Path path, long offset, int keyLength) throws IOException {
+        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+            file.seek(offset);
+            file.writeInt(keyLength);
+        }
+    }
+
+    private static void drain(SSTableReader.DataIterator entries) {
+        while (entries.hasNext()) {
+            entries.next();
+        }
+    }
+
+    private interface Action {
+        void run() throws IOException;
+    }
+
+    private static void assertFails(Action action, String what) {
+        try {
+            action.run();
+        } catch (IOException | RuntimeException | OutOfMemoryError expected) {
+            return;
+        }
+        throw new AssertionError(what + " should fail on a damaged table");
     }
 
     private static String key(int n) {

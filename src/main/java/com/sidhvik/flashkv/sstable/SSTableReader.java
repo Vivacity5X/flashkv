@@ -214,9 +214,15 @@ public final class SSTableReader implements Closeable {
             this.dataEnd = dataEnd;
             this.toInclusive = toInclusive;
             this.in = new DataInputStream(new BufferedInputStream(new FileInputStream(path.toFile())));
-            in.skipNBytes(startOffset);
-            this.position = startOffset;
-            advance(fromInclusive);
+            try {
+                in.skipNBytes(startOffset);
+                this.position = startOffset;
+                advance(fromInclusive);
+            } catch (Throwable e) {
+                // The caller never gets this iterator, so nobody else can close it.
+                close();
+                throw e;
+            }
         }
 
         private void advance(String fromInclusive) throws IOException {
@@ -259,7 +265,11 @@ public final class SSTableReader implements Closeable {
             try {
                 advance(null);
             } catch (IOException e) {
+                close();
                 throw new UncheckedIOException(e);
+            } catch (Throwable e) {
+                close();
+                throw e;
             }
             return current;
         }

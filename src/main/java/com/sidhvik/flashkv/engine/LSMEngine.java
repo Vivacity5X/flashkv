@@ -191,18 +191,22 @@ public final class LSMEngine implements KVStore {
         requireValidKey(from, "from");
         requireValidKey(to, "to");
         List<MergedIterator.Source> sources = new ArrayList<>();
-        sources.add(new MergedIterator.Source(
-                memtable.rangeIterator(from, to), Long.MAX_VALUE));
-        for (SSTableReader table : sstables) {
-            sources.add(new MergedIterator.Source(
-                    table.rangeIterator(from, to), table.sequence()));
-        }
         List<Entry> results = new ArrayList<>();
-        try (MergedIterator merged = new MergedIterator(sources, true)) {
+        // Opening an iterator or the merge can fail after other tables are already open.
+        try {
+            sources.add(new MergedIterator.Source(
+                    memtable.rangeIterator(from, to), Long.MAX_VALUE));
+            for (SSTableReader table : sstables) {
+                sources.add(new MergedIterator.Source(
+                        table.rangeIterator(from, to), table.sequence()));
+            }
+            MergedIterator merged = new MergedIterator(sources, true);
             while (merged.hasNext()) {
                 Entry entry = merged.next();
                 results.add(copyEntry(entry));
             }
+        } finally {
+            MergedIterator.closeSources(sources);
         }
         return results;
     }
