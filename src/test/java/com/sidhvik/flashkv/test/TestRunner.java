@@ -27,6 +27,7 @@ public final class TestRunner {
         tests.put("SSTableTest", SSTableTest::run);
         tests.put("ScanTest", ScanTest::run);
         tests.put("EngineTest", EngineTest::run);
+        tests.put("OldStoreTest", OldStoreTest::run);
         tests.put("BenchmarkTest", BenchmarkTest::run);
         tests.put("FlashKVTest", FlashKVTest::run);
 
