@@ -43,6 +43,8 @@ public final class EngineTest {
         statsReportsWalBytes();
         compactingSingleTableDropsTombstones();
         compactionKeepsNoEmptyTable();
+        compactionLeavesNoOldValueOnDisk();
+        compactAndCrashWritesTheMemtableFirst();
         compactingCleanSingleTableLeavesItAlone();
         scanMergesAllLayers();
         directoryLockRejectsSecondEngine();
@@ -691,6 +693,53 @@ public final class EngineTest {
                 reopened.put("b", "2".getBytes(StandardCharsets.UTF_8));
                 reopened.flush();
                 assertArrayEquals("2".getBytes(StandardCharsets.UTF_8), reopened.get("b"), "store usable after empty compaction");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void compactionLeavesNoOldValueOnDisk() throws IOException {
+        Path dir = tempDir();
+        try (LSMEngine engine = LSMEngine.open(dir)) {
+            engine.put("deleted", "value-of-deleted-key".getBytes(StandardCharsets.UTF_8));
+            engine.put("overwritten", "value-before-overwrite".getBytes(StandardCharsets.UTF_8));
+            engine.flush();
+            engine.delete("deleted");
+            engine.put("overwritten", "value-after-overwrite".getBytes(StandardCharsets.UTF_8));
+            engine.put("unflushed", "value-never-flushed".getBytes(StandardCharsets.UTF_8));
+            engine.delete("unflushed");
+            engine.compact();
+
+            // Checked while the store is open: close() writes the memtable too.
+            List<Path> files = new java.util.ArrayList<>(tableFiles(dir));
+            files.add(dir.resolve("wal.log"));
+            StringBuilder disk = new StringBuilder();
+            for (Path file : files) {
+                disk.append(new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1));
+            }
+            assertTrue(disk.indexOf("value-after-overwrite") >= 0, "the search finds a live value");
+            assertTrue(disk.indexOf("value-of-deleted-key") < 0, "deleted value is gone");
+            assertTrue(disk.indexOf("value-before-overwrite") < 0, "overwritten value is gone");
+            assertTrue(disk.indexOf("value-never-flushed") < 0, "value deleted before any flush is gone");
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void compactAndCrashWritesTheMemtableFirst() throws IOException {
+        Path dir = tempDir();
+        try {
+            LSMEngine engine = LSMEngine.open(dir);
+            engine.put("k", "v".getBytes(StandardCharsets.UTF_8));
+            engine.flush();
+            engine.delete("k");
+            engine.compactAndCrash(0);
+            // The old table, the one written from the memtable and the merged one.
+            assertEquals(3L, tableCount(dir), "tables left when nothing is deleted");
+
+            try (LSMEngine reopened = LSMEngine.open(dir)) {
+                assertNull(reopened.get("k"), "k stays deleted after reopen");
             }
         } finally {
             deleteRecursively(dir);
