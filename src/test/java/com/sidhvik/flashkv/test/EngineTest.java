@@ -37,6 +37,8 @@ public final class EngineTest {
         deletedKeyStaysDeletedAfterCrash();
         recoveryKeepsOnlyCompleteWalRecords();
         flushedDataSurvivesReopen();
+        walRecoveryKeepsNewestWriteAfterCrash();
+        overwriteAfterCompactionAndReopenWins();
         deleteShadowsOlderSSTable();
         compactionShrinksTablesAndKeepsData();
         compactionReducesSSTableBytes();
@@ -469,6 +471,49 @@ public final class EngineTest {
                 for (int i = 0; i < 500; i++) {
                     assertArrayEquals(value(i), engine.get(key(i)), "sstable read after reopen " + i);
                 }
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void walRecoveryKeepsNewestWriteAfterCrash() throws IOException {
+        Path dir = tempDir();
+        try {
+            LSMEngine engine = LSMEngine.open(dir);
+            engine.put("a", "1".getBytes(StandardCharsets.UTF_8));
+            engine.delete("a");
+            engine.put("b", "1".getBytes(StandardCharsets.UTF_8));
+            engine.delete("b");
+            engine.put("b", "2".getBytes(StandardCharsets.UTF_8));
+            engine.closeAbruptly();
+
+            try (LSMEngine reopened = LSMEngine.open(dir)) {
+                assertNull(reopened.get("a"), "deleted key stays deleted after WAL recovery");
+                assertArrayEquals("2".getBytes(StandardCharsets.UTF_8),
+                        reopened.get("b"), "put after delete wins after WAL recovery");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void overwriteAfterCompactionAndReopenWins() throws IOException {
+        Path dir = tempDir();
+        try {
+            try (LSMEngine engine = LSMEngine.open(dir)) {
+                engine.put("k", "old".getBytes(StandardCharsets.UTF_8));
+                engine.flush();
+                engine.put("other", "1".getBytes(StandardCharsets.UTF_8));
+                engine.flush();
+                engine.compact();
+            }
+            try (LSMEngine engine = LSMEngine.open(dir)) {
+                engine.put("k", "new".getBytes(StandardCharsets.UTF_8));
+            }
+            try (LSMEngine engine = LSMEngine.open(dir)) {
+                assertArrayEquals("new".getBytes(StandardCharsets.UTF_8),
+                        engine.get("k"), "overwrite after compaction and reopen wins");
             }
         } finally {
             deleteRecursively(dir);
