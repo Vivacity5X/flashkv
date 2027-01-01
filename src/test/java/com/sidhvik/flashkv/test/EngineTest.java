@@ -65,6 +65,7 @@ public final class EngineTest {
         flushAndCompactionLeaveNoTemporaryFile();
         failedTableWriteLeavesNoFile();
         damagedTableWithItsFinalNameStillFails();
+        failedNewTableOpenDeletesFile();
         flushWorksWhileTheThreadIsInterrupted();
     }
 
@@ -780,8 +781,47 @@ public final class EngineTest {
             }
             assertTrue(message != null && message.contains("magic"),
                     "a damaged table still gives an error: " + message);
+            assertTrue(Files.exists(dir.resolve("sstable-0000000000000099.db")),
+                    "a damaged table present at open is never deleted");
         } finally {
             deleteRecursively(dir);
+        }
+    }
+
+    private static void failedNewTableOpenDeletesFile() throws IOException {
+        for (String damage : List.of("bad magic", "negative index size", "oversized index")) {
+            Path dir = tempDir();
+            try {
+                Path damaged = dir.resolve("sstable-0000000000000001.db");
+                byte[] bytes = switch (damage) {
+                    case "bad magic" -> damagedTable(true);
+                    case "negative index size" -> damagedTable(false);
+                    default -> damagedTable(com.sidhvik.flashkv.sstable.SSTableWriter.MAGIC, Integer.MAX_VALUE);
+                };
+                Files.write(damaged, bytes);
+
+                Throwable caught = null;
+                try (com.sidhvik.flashkv.sstable.SSTableReader ignored = LSMEngine.openNewTable(damaged, 1)) {
+                    // must not get here
+                } catch (Throwable e) {
+                    caught = e;
+                }
+                assertNotNull(caught, "openNewTable must rethrow for " + damage);
+                switch (damage) {
+                    case "bad magic" -> assertTrue(caught instanceof IOException
+                                    && caught.getMessage() != null
+                                    && caught.getMessage().contains("magic"),
+                            "original IOException preserved for " + damage + ", got: " + caught);
+                    case "negative index size" -> assertTrue(caught instanceof RuntimeException,
+                            "original RuntimeException preserved for " + damage + ", got: " + caught);
+                    default -> assertTrue(caught instanceof OutOfMemoryError,
+                            "original OutOfMemoryError preserved for " + damage + ", got: " + caught);
+                }
+                assertTrue(!Files.exists(damaged),
+                        "new table file must be deleted when opening fails for " + damage);
+            } finally {
+                deleteRecursively(dir);
+            }
         }
     }
 
@@ -810,13 +850,17 @@ public final class EngineTest {
 
     /** A table footer pointing at an index that fails to read. */
     private static byte[] damagedTable(boolean badMagic) throws IOException {
+        return damagedTable(badMagic ? 0 : com.sidhvik.flashkv.sstable.SSTableWriter.MAGIC, -1);
+    }
+
+    private static byte[] damagedTable(int magic, int indexSize) throws IOException {
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
-        out.writeInt(-1);           // index size
+        out.writeInt(indexSize);    // index size
         out.writeLong(0);           // index offset
         out.writeLong(4);           // bloom offset
         out.writeInt(0);            // entry count
-        out.writeInt(badMagic ? 0 : com.sidhvik.flashkv.sstable.SSTableWriter.MAGIC);
+        out.writeInt(magic);
         out.flush();
         return bytes.toByteArray();
     }
