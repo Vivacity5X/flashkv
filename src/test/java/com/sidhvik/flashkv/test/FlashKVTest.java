@@ -27,6 +27,7 @@ public final class FlashKVTest {
         testOpenFailureForLockedStore();
         testDamagedTableIsReportedAndSessionContinues();
         testInvalidPathIsReported();
+        testNewStoreWarning();
         testRunExecutesRepl();
         testInvalidArgsPrintUsage();
         testInvalidPutDoesNotMutateDb();
@@ -260,6 +261,86 @@ public final class FlashKVTest {
         Asserts.assertEquals(1, result.exitCode(), "an invalid path should fail");
         Asserts.assertTrue(result.stderr().contains("*"), "invalid-path error should include the folder");
         Asserts.assertEquals(1L, result.stderr().lines().count(), "invalid-path error should be one line");
+    }
+
+    private static void testNewStoreWarning() throws Exception {
+        Path tempDir = Files.createTempDirectory("flashkv-new-store-test-");
+
+        try {
+            // Case 1: A missing folder should display the new-store warning.
+            Path missingStore = tempDir.resolve("missing-store");
+
+            CliResult firstRun = runCliWithInput("exit\n", missingStore.toString());
+            var firstLines = firstRun.stdout().lines().toList();
+
+            Asserts.assertEquals(0, firstRun.exitCode(), "opening a missing folder should succeed");
+            Asserts.assertEquals(4, firstLines.size(), "first run should print exactly four lines");
+            Asserts.assertTrue(firstLines.get(0).startsWith("FlashKV ready at "),
+                    "first line should announce the store");
+            Asserts.assertEquals("This is a new, empty store.", firstLines.get(1),
+                    "missing folder should display the new-store warning");
+            Asserts.assertEquals("Type 'help' to see available commands.", firstLines.get(2),
+                    "help message should follow the warning");
+            Asserts.assertEquals("bye", firstLines.get(3), "exit should print bye");
+            Asserts.assertEquals("", firstRun.stderr(), "first run should not print errors");
+
+            // Case 2: Reopening the same empty store should not display the warning.
+            CliResult secondRun = runCliWithInput("exit\n", missingStore.toString());
+            var secondLines = secondRun.stdout().lines().toList();
+
+            Asserts.assertEquals(0, secondRun.exitCode(), "reopening the store should succeed");
+            Asserts.assertEquals(3, secondLines.size(), "second run should print exactly three lines");
+            Asserts.assertTrue(secondLines.get(0).startsWith("FlashKV ready at "),
+                    "second run should announce the store");
+            Asserts.assertEquals("Type 'help' to see available commands.", secondLines.get(1),
+                    "help message should appear without a new-store warning");
+            Asserts.assertEquals("bye", secondLines.get(2), "exit should print bye");
+            Asserts.assertEquals("", secondRun.stderr(), "second run should not print errors");
+
+            // Case 3: A folder containing only an SSTable should not be considered new.
+            Path tableStore = tempDir.resolve("table-store");
+            Files.createDirectory(tableStore);
+
+            try (LSMEngine engine = LSMEngine.open(tableStore)) {
+                engine.put("table-key", "value".getBytes(StandardCharsets.UTF_8));
+                engine.flush();
+            }
+
+            Files.deleteIfExists(tableStore.resolve("wal.log"));
+            Files.deleteIfExists(tableStore.resolve("LOCK"));
+
+            try (var files = Files.list(tableStore)) {
+                Asserts.assertTrue(
+                        files.anyMatch(path -> path.getFileName().toString().startsWith("sstable-")),
+                        "test setup should contain an SSTable");
+            }
+
+            CliResult tableResult = runCliWithInput("exit\n", tableStore.toString());
+            var tableLines = tableResult.stdout().lines().toList();
+
+            Asserts.assertEquals(0, tableResult.exitCode(), "opening an SSTable-only store should succeed");
+            Asserts.assertEquals(3, tableLines.size(), "SSTable-only store should not show a warning");
+            Asserts.assertEquals("Type 'help' to see available commands.", tableLines.get(1),
+                    "help message should appear without a new-store warning");
+            Asserts.assertEquals("", tableResult.stderr(), "SSTable-only store should not print errors");
+
+            // Case 4: A folder containing only an unrelated file should be considered new.
+            Path unrelatedStore = tempDir.resolve("unrelated-store");
+            Files.createDirectory(unrelatedStore);
+            Files.writeString(unrelatedStore.resolve("photos.db"), "photos");
+
+            CliResult unrelatedResult = runCliWithInput("exit\n", unrelatedStore.toString());
+            var unrelatedLines = unrelatedResult.stdout().lines().toList();
+
+            Asserts.assertEquals(0, unrelatedResult.exitCode(), "opening the unrelated-file folder should succeed");
+            Asserts.assertEquals(4, unrelatedLines.size(), "unrelated-file folder should show the warning");
+            Asserts.assertEquals("This is a new, empty store.", unrelatedLines.get(1),
+                    "unrelated files should not count as an existing store");
+            Asserts.assertEquals("", unrelatedResult.stderr(), "unrelated-file store should not print errors");
+
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testRunExecutesRepl() throws Exception {
