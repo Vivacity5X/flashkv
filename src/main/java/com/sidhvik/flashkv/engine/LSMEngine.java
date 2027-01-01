@@ -43,8 +43,20 @@ import java.util.Locale;
  */
 public final class LSMEngine implements KVStore {
 
-    /** Engine settings for {@link LSMEngine#open(Path, Config)}. */
-    public static final class Config {
+    /**
+     * Engine settings for {@link LSMEngine#open(Path, Config)}.
+     * Later changes to a {@code Config} have no effect on an already open store.
+     */
+    public static final class Config implements Cloneable {
+        /** Returns a shallow copy of these settings. */
+        public Config copy() {
+            try {
+                return (Config) super.clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
+
         /** Memtable size in bytes that triggers a flush (minimum 1). */
         public long memtableFlushBytes = 1L << 20; // 1 MiB
 
@@ -102,6 +114,7 @@ public final class LSMEngine implements KVStore {
         if (config == null) {
             throw new IllegalArgumentException("config is null");
         }
+        config = config.copy();
         requirePositive("memtableFlushBytes", config.memtableFlushBytes);
         requirePositive("compactionThreshold", config.compactionThreshold);
         requirePositive("cacheCapacity", config.cacheCapacity);
