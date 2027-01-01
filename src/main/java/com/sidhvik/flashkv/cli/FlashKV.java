@@ -176,8 +176,13 @@ public final class FlashKV {
                     out.println("Usage: del <key>");
                     break;
                 }
-                engine.delete(parsed.key());
-                out.println("ok");
+
+                if (engine.get(parsed.key()) == null) {
+                    out.println("(not found)");
+                } else {
+                    engine.delete(parsed.key());
+                    out.println("ok");
+                }
             }
             case "scan" -> {
                 ParsedKey from = parseKey(parts.length < 2 ? "" : parts[1]);

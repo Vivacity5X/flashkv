@@ -33,11 +33,98 @@ public final class FlashKVTest {
         testHelpListsCommands();
         testUnknownCommandSuggestsHelp();
         testExitAndQuit();
+        testDeleteMissingKeyDoesNotMutateDb();
+        testDeleteExistingKey();
+        testDeleteSameKeyTwice();
+        testDeleteKeyFromSSTable();
         testValidFlow();
         testQuotedKeys();
         testPutPreservesValue();
         testTextValuesPrintAsBefore();
         testNonTextValuesPrintAsHex();
+    }
+
+    private static void testDeleteMissingKeyDoesNotMutateDb() throws Exception {
+        withEngine((engine, out, buffer) -> {
+            String before = engine.stats();
+
+            FlashKV.execute(engine, "del missing", out);
+
+            Asserts.assertEquals(
+                    "(not found)" + System.lineSeparator(),
+                    buffer.toString(StandardCharsets.UTF_8),
+                    "deleting a missing key should print not found"
+            );
+            Asserts.assertEquals(
+                    before,
+                    engine.stats(),
+                    "deleting a missing key must not mutate database stats"
+            );
+        });
+    }
+
+    private static void testDeleteExistingKey() throws Exception {
+        withEngine((engine, out, buffer) -> {
+            engine.put("existing", "value".getBytes(StandardCharsets.UTF_8));
+
+            FlashKV.execute(engine, "del existing", out);
+
+            Asserts.assertEquals(
+                    "ok" + System.lineSeparator(),
+                    buffer.toString(StandardCharsets.UTF_8),
+                    "deleting an existing key should print ok"
+            );
+            Asserts.assertNull(
+                    engine.get("existing"),
+                    "deleted key should no longer exist"
+            );
+        });
+    }
+
+    private static void testDeleteSameKeyTwice() throws Exception {
+        withEngine((engine, out, buffer) -> {
+            engine.put("twice", "value".getBytes(StandardCharsets.UTF_8));
+
+            FlashKV.execute(engine, "del twice", out);
+            FlashKV.execute(engine, "del twice", out);
+
+            Asserts.assertEquals(
+                    "ok" + System.lineSeparator()
+                            + "(not found)" + System.lineSeparator(),
+                    buffer.toString(StandardCharsets.UTF_8),
+                    "first delete should succeed and second should report not found"
+            );
+        });
+    }
+
+    private static void testDeleteKeyFromSSTable() throws Exception {
+        Path tempDir = Files.createTempDirectory("flashkv-sstable-delete-test-");
+        try {
+            // Flush the key to an SSTable, then reopen to clear the read cache.
+            try (LSMEngine engine = LSMEngine.open(tempDir)) {
+                engine.put("sstable-key", "value".getBytes(StandardCharsets.UTF_8));
+                engine.flush();
+            }
+
+            try (LSMEngine engine = LSMEngine.open(tempDir);
+                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                 PrintStream out = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
+
+                FlashKV.execute(engine, "del sstable-key", out);
+
+                Asserts.assertEquals(
+                        "ok" + System.lineSeparator(),
+                        buffer.toString(StandardCharsets.UTF_8),
+                        "deleting a key from an SSTable should print ok"
+                );
+                Asserts.assertNull(
+                        engine.get("sstable-key"),
+                        "key from SSTable should be deleted"
+                );
+            }
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testHelpOptions() throws Exception {
